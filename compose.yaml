@@ -1,0 +1,102 @@
+name: anomalyops
+
+x-api-hardening: &api-hardening
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs: [/tmp]
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "1m"
+    max-file: "3"
+
+services:
+  redis:
+    image: redis:7.2-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    networks:
+      backend:
+        aliases: [cache]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    restart: unless-stopped
+    logging: *default-logging
+
+  api:
+    image: anomaly-api:1.0
+    <<: *api-hardening
+    environment:
+      REDIS_HOST: redis
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - api-data:/data
+    networks: [frontend, backend]
+    depends_on:
+      redis:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+    memswap_limit: 512M
+    restart: unless-stopped
+    logging: *default-logging
+
+  prometheus:
+    image: prom/prometheus:v2.51.2
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=1d
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "127.0.0.1:9090:9090"
+    networks: [frontend]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:9090/-/ready"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+    logging: *default-logging
+
+  loadgen:
+    image: curlimages/curl:8.7.1
+    profiles: ["loadgen"]
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        while true; do
+          curl -s -o /dev/null -X POST -H 'Content-Type: application/json' -d '{"cpu":12,"mem":28,"latency_ms":9}' http://api:8000/predict
+          curl -s -o /dev/null -X POST -H 'Content-Type: application/json' -d '{"cpu":97,"mem":92,"latency_ms":850}' http://api:8000/predict
+          sleep 1
+        done
+    networks: [frontend]
+    depends_on:
+      api:
+        condition: service_healthy
+
+networks:
+  frontend: {}
+  backend:
+    internal: true
+
+volumes:
+  redis-data:
+    external: true
+    name: redis-data
+  api-data: {}

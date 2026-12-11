@@ -1,0 +1,9 @@
+.git
+.secrets
+data/
+backups/
+reports/
+scripts/
+__pycache__/
+*.pyc
+*.tar
